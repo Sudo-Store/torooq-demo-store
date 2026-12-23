@@ -1,0 +1,216 @@
+/* Cedar & Clay demo store + Torooq-style chat assistant */
+const SHIPPING = 6, FREE_OVER = 75;
+
+const PRODUCTS = [
+  {id:"mug",   name:"Stoneware Mug Set", price:32, stock:12, glyph:"☕", desc:"Set of 4 matte stoneware mugs, 300 ml each."},
+  {id:"towel", name:"Linen Tea Towel",   price:14, stock:30, glyph:"🧺", desc:"Stonewashed linen, 50 × 70 cm, gets softer every wash."},
+  {id:"board", name:"Oak Cutting Board", price:48, stock:7,  glyph:"🪵", desc:"Solid white oak, 40 × 25 cm, food-safe oil finish."},
+  {id:"pour",  name:"Ceramic Pour-Over", price:36, stock:0,  glyph:"⏳", desc:"Hand-glazed dripper for one or two cups."},
+  {id:"candle",name:"Beeswax Candle",    price:18, stock:24, glyph:"🕯️", desc:"100% beeswax, 40-hour burn, unscented."},
+  {id:"tray",  name:"Walnut Serving Tray", price:56, stock:5, glyph:"🍽️", desc:"Walnut with brass handles, 45 cm long."},
+  {id:"apron", name:"Cotton Canvas Apron", price:38, stock:15, glyph:"🥼", desc:"Heavyweight canvas, adjustable neck strap, two pockets."},
+  {id:"jar",   name:"Glass Storage Jar", price:22, stock:20, glyph:"🫙", desc:"1 L borosilicate jar with a bamboo lid."}
+];
+
+/* ---------- storefront ---------- */
+const grid = document.getElementById("grid");
+grid.innerHTML = PRODUCTS.map(p => `
+  <article class="card">
+    <div class="thumb">
+      <span class="glyph">${p.name.split(" ").map(w => w[0]).join("").slice(0, 2)}</span>
+      ${p.stock === 0 ? '<span class="badge out">Sold out</span>'
+        : p.stock < 8 ? `<span class="badge">Only ${p.stock} left</span>` : ''}
+    </div>
+    <div class="body">
+      <div class="name">${p.name}</div>
+      <div class="desc">${p.desc}</div>
+      <div class="row">
+        <span class="price">$${p.price}</span>
+        <button class="add" data-id="${p.id}" ${p.stock === 0 ? "disabled" : ""}>
+          ${p.stock === 0 ? "Sold out" : "Add"}
+        </button>
+      </div>
+    </div>
+  </article>`).join("");
+document.getElementById("yr").textContent = new Date().getFullYear();
+grid.addEventListener("click", e => {
+  const b = e.target.closest("button.add"); if (!b) return;
+  const p = PRODUCTS.find(x => x.id === b.dataset.id);
+  openChat();
+  botSay(`Nice pick — the ${p.name} is $${p.price}. Want me to take the order? Just say "order the ${p.name.toLowerCase()}".`);
+});
+
+/* ---------- chat shell ---------- */
+const chat = document.getElementById("chat"), log = document.getElementById("log"),
+      chips = document.getElementById("chips"), form = document.getElementById("cform"),
+      input = document.getElementById("cin");
+
+function openChat(){ chat.classList.add("open"); input.focus(); }
+document.getElementById("chat-launch").onclick = openChat;
+document.getElementById("chat-close").onclick = () => chat.classList.remove("open");
+form.onsubmit = e => { e.preventDefault(); const v = input.value.trim(); if (!v) return; input.value = ""; userSay(v); handle(v); };
+
+function bubble(text, who){
+  const d = document.createElement("div");
+  d.className = "msg " + who; d.textContent = text; log.appendChild(d);
+  log.scrollTop = log.scrollHeight; return d;
+}
+function userSay(t){ bubble(t, "user"); }
+function botSay(t, delay = 420){
+  const d = bubble("typing…", "bot typing");
+  return new Promise(res => setTimeout(() => { d.remove(); bubble(t, "bot"); res(); }, delay));
+}
+function setChips(list){
+  chips.innerHTML = "";
+  list.forEach(t => {
+    const c = document.createElement("button");
+    c.className = "chip"; c.type = "button"; c.textContent = t;
+    c.onclick = () => { userSay(t); handle(t); };
+    chips.appendChild(c);
+  });
+}
+
+/* ---------- assistant ---------- */
+const money = n => "$" + (Math.round(n * 100) / 100).toFixed(2).replace(/\.00$/, "");
+const byId = id => PRODUCTS.find(p => p.id === id);
+const inStock = () => PRODUCTS.filter(p => p.stock > 0);
+
+function findProduct(text){
+  const t = " " + text.toLowerCase() + " ";
+  let best = null, bestLen = 0;
+  for (const p of PRODUCTS){
+    const keys = [p.name.toLowerCase(), p.id, ...p.name.toLowerCase().split(" ").filter(w => w.length > 3)];
+    for (const k of keys){
+      if (t.includes(k) && k.length > bestLen){ best = p; bestLen = k.length; }
+    }
+  }
+  if (!best){
+    const syn = {mug:"mug", mugset:"mug", cup:"mug", towel:"towel", linen:"towel",
+      board:"board", chopping:"board", "pour":"pour", coffee:"pour", dripper:"pour",
+      candle:"candle", wax:"candle", tray:"tray", apron:"apron", jar:"jar", glass:"jar"};
+    for (const [k, id] of Object.entries(syn)) if (t.includes(k)) return byId(id);
+  }
+  return best;
+}
+
+let order = null; // {item, qty, name, email, address, stage}
+
+function startOrder(p, qty = 1){
+  order = {item:p, qty, name:null, email:null, address:null, stage:"name"};
+  return botSay(`Let's do it. ${qty} × ${p.name} — ${money(p.price * qty)} plus shipping.\n\nWhat's your name?`);
+}
+
+function summary(){
+  const sub = order.item.price * order.qty;
+  const ship = sub >= FREE_OVER ? 0 : SHIPPING;
+  return `Order so far:\n• ${order.qty} × ${order.item.name} — ${money(sub)}\n• Shipping — ${ship ? money(ship) : "free"}\nTotal — ${money(sub + ship)}\n\nShip to: ${order.name}, ${order.address}\nConfirmation to: ${order.email}\n\nShall I confirm it? (yes / no)`;
+}
+
+async function handle(raw){
+  const t = raw.toLowerCase().trim();
+
+  /* order flow */
+  if (order){
+    if (order.stage === "name"){
+      order.name = raw.trim(); order.stage = "email";
+      return botSay(`Thanks, ${order.name.split(" ")[0]}. What email should I send the confirmation to?`);
+    }
+    if (order.stage === "email"){
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.trim()))
+        return botSay("That doesn't look like an email — can you type it again?");
+      order.email = raw.trim(); order.stage = "address";
+      return botSay("And the shipping address? Street, city, state and ZIP is perfect.");
+    }
+    if (order.stage === "address"){
+      order.address = raw.trim(); order.stage = "confirm";
+      return botSay(summary());
+    }
+    if (order.stage === "confirm"){
+      if (/^(y|yes|yeah|yep|sure|ok|okay|confirm|do it|go ahead)/.test(t)){
+        const sub = order.item.price * order.qty;
+        const ship = sub >= FREE_OVER ? 0 : SHIPPING;
+        const num = "CC-" + Math.floor(100000 + Math.random() * 899999);
+        order.item.stock = Math.max(0, order.item.stock - order.qty);
+        const done = order; order = null;
+        renderStock();
+        setChips(["Shipping", "Returns", "See the collection"]);
+        return botSay(`Done — order ${num} is in.\n\n${done.qty} × ${done.item.name}\nTotal ${money(sub + ship)}\n\nA confirmation is on its way to ${done.email}. It ships in 1–2 business days. (This is a demo — nothing was charged.)`);
+      }
+      if (/^(n|no|nope|cancel|stop)/.test(t)){
+        order = null; setChips(["See the collection", "Shipping", "Returns"]);
+        return botSay("No problem, I've cancelled that. Anything else I can check?");
+      }
+      return botSay("Just say yes to confirm, or no to cancel.");
+    }
+  }
+
+  /* intents */
+  const p = findProduct(t);
+
+  if (/^(hi|hey|hello|good (morning|afternoon|evening))\b/.test(t))
+    return botSay("Hi! I'm the Cedar & Clay assistant. I can check prices and stock, explain shipping and returns, or take an order right here.");
+
+  if (/\b(order|buy|purchase|checkout|check out)\b/.test(t)){
+    if (p){
+      if (p.stock === 0) return botSay(`The ${p.name} is sold out right now — it's usually back within two weeks. Anything else I can check?`);
+      const q = t.match(/(\d+)\s*(x|of)?\s/); const qty = q ? Math.max(1, Math.min(p.stock, +q[1])) : 1;
+      return startOrder(p, qty);
+    }
+    return botSay("Happy to take an order — which piece would you like?") && setChips(PRODUCTS.slice(0,4).map(x => "Order the " + x.name.toLowerCase()));
+  }
+
+  if (/\b(price|cost|how much|much is)\b/.test(t)){
+    if (p) return botSay(`${p.name} — ${money(p.price)}. ${p.stock === 0 ? "It's sold out at the moment." : p.stock < 8 ? `Only ${p.stock} left.` : "In stock."}`);
+    return botSay("Here's the price list:\n" + PRODUCTS.map(x => `• ${x.name} — ${money(x.price)}`).join("\n"));
+  }
+
+  if (/\b(stock|in stock|available|sold out|have|left)\b/.test(t)){
+    if (p) return botSay(p.stock === 0
+      ? `The ${p.name} is sold out right now — usually back within two weeks.`
+      : `Yes — ${p.stock} × ${p.name} in stock (${money(p.price)} each).`);
+    const out = PRODUCTS.filter(x => x.stock === 0).map(x => x.name);
+    return botSay(`Everything except ${out.join(", ")} is in stock today. Which piece were you after?`);
+  }
+
+  if (/\b(ship|shipping|delivery|deliver|postage|how long)\b/.test(t))
+    return botSay(`Flat $6 shipping anywhere in the US, and free over $${FREE_OVER}. Orders leave the studio in 1–2 business days and arrive in 3–5.`);
+
+  if (/\b(return|refund|exchange|send back)\b/.test(t))
+    return botSay("30 days on unused items in their original packaging. If something arrived damaged or wrong, we pay the return shipping — just reply to your confirmation email.");
+
+  if (/\b(catalog|catalogue|collection|products|what do you sell|list)\b/.test(t)){
+    setChips(PRODUCTS.slice(0,4).map(x => "How much is the " + x.name.toLowerCase() + "?"));
+    return botSay("Eight pieces at the moment:\n" + PRODUCTS.map(x => `• ${x.name} — ${money(x.price)}${x.stock === 0 ? " (sold out)" : ""}`).join("\n"));
+  }
+
+  if (/\b(pay|payment|card|paypal|apple pay)\b/.test(t))
+    return botSay("Card and PayPal both work at checkout. Nothing is charged until the order is confirmed.");
+
+  if (/\b(where|located|made|studio|who)\b/.test(t))
+    return botSay("We're a two-person studio in Portland. Everything is made and packed by hand.");
+
+  if (/\b(thank|thanks|cheers)\b/.test(t))
+    return botSay("Anytime. Anything else you want me to check?");
+
+  if (/\b(human|person|agent|someone|talk to)\b/.test(t))
+    return botSay("I can pass this to the studio — leave your email and someone replies within one business day. (In the real store this hands the chat to WhatsApp with the whole conversation attached.)");
+
+  /* fallback */
+  setChips(["Shipping", "Returns", "What do you sell?", "Order the stoneware mug set"]);
+  return botSay("I don't have that one yet — I can help with prices, stock, shipping, returns or placing an order. If you'd rather ask a person, say \"human\" and I'll hand the chat over.");
+}
+
+function renderStock(){
+  PRODUCTS.forEach(p => {
+    const btn = grid.querySelector(`button.add[data-id="${p.id}"]`);
+    if (!btn) return;
+    btn.disabled = p.stock === 0;
+    btn.textContent = p.stock === 0 ? "Sold out" : "Add";
+  });
+}
+
+/* opening message */
+setTimeout(() => {
+  bubble("Hi 👋 I'm the Cedar & Clay assistant. Ask me a price, whether something is in stock, or say \"order\" and I'll take it from there.", "bot");
+  setChips(["Shipping", "Returns", "What do you sell?", "How much is the oak cutting board?"]);
+}, 600);
