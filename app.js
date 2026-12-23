@@ -105,17 +105,25 @@ function findProduct(text){
   return best;
 }
 
-let order = null; // {item, qty, name, email, address, stage}
+let order = null; // {items:[{p,qty}], stage, name, email, address}
+
+function cartTotal(){
+  const sub = order.items.reduce((n, l) => n + l.p.price * l.qty, 0);
+  const ship = sub >= FREE_OVER ? 0 : SHIPPING;
+  return {sub, ship, total: sub + ship};
+}
+function cartLines(){
+  return order.items.map(l => `• ${l.qty} × ${l.p.name} — ${money(l.p.price * l.qty)}`).join("\n");
+}
 
 function startOrder(p, qty = 1){
-  order = {item:p, qty, name:null, email:null, address:null, stage:"name"};
-  return botSay(`Let's do it. ${qty} × ${p.name} — ${money(p.price * qty)} plus shipping.\n\nWhat's your name?`);
+  order = {items:[{p, qty}], name:null, email:null, address:null, stage:"more"};
+  return botSay(`Added ${qty} × ${p.name} — ${money(p.price * qty)}.\n\nAnything else, or shall I take your details?`);
 }
 
 function summary(){
-  const sub = order.item.price * order.qty;
-  const ship = sub >= FREE_OVER ? 0 : SHIPPING;
-  return `Order so far:\n• ${order.qty} × ${order.item.name} — ${money(sub)}\n• Shipping — ${ship ? money(ship) : "free"}\nTotal — ${money(sub + ship)}\n\nShip to: ${order.name}, ${order.address}\nConfirmation to: ${order.email}\n\nShall I confirm it? (yes / no)`;
+  const {sub, ship, total} = cartTotal();
+  return `Order so far:\n${cartLines()}\n• Shipping — ${ship ? money(ship) : "free"}\nTotal — ${money(total)}\n\nShip to: ${order.name}, ${order.address}\nContact: ${order.email}\n\nShall I confirm it? (yes / no)`;
 }
 
 async function handle(raw){
@@ -123,9 +131,21 @@ async function handle(raw){
 
   /* order flow */
   if (order){
+    if (order.stage === "more"){
+      const more = findProduct(t);
+      if (more && more.stock > 0 && !/^(no|nope|that.s it|checkout|done|nothing)/.test(t)){
+        const q = t.match(/(\d+)\s*(x|of)?\s/); const qty = q ? Math.max(1, Math.min(more.stock, +q[1])) : 1;
+        const line = order.items.find(l => l.p.id === more.id);
+        if (line) line.qty += qty; else order.items.push({p:more, qty});
+        return botSay(`Added ${qty} × ${more.name} — ${money(more.price * qty)}.\n\nAnything else?`);
+      }
+      order.stage = "name";
+      setChips([]);
+      return botSay("Perfect. What's your name?");
+    }
     if (order.stage === "name"){
       order.name = raw.trim(); order.stage = "email";
-      return botSay(`Thanks, ${order.name.split(" ")[0]}. What email should I send the confirmation to?`);
+      return botSay(`Thanks, ${order.name.split(" ")[0]}. What email should the order be under?`);
     }
     if (order.stage === "email"){
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.trim()))
@@ -135,20 +155,20 @@ async function handle(raw){
     }
     if (order.stage === "address"){
       order.address = raw.trim(); order.stage = "confirm";
+      setChips(["Yes, confirm", "No, cancel"]);
       return botSay(summary());
     }
     if (order.stage === "confirm"){
-      if (/^(y|yes|yeah|yep|sure|ok|okay|confirm|do it|go ahead)/.test(t)){
-        const sub = order.item.price * order.qty;
-        const ship = sub >= FREE_OVER ? 0 : SHIPPING;
+      if (/^(y|yes|yeah|yep|sure|ok|okay|confirm|do it|go ahead|yes, confirm)/.test(t)){
+        const {total} = cartTotal();
         const num = "CC-" + Math.floor(100000 + Math.random() * 899999);
-        order.item.stock = Math.max(0, order.item.stock - order.qty);
+        order.items.forEach(l => { l.p.stock = Math.max(0, l.p.stock - l.qty); });
         const done = order; order = null;
         renderStock();
         setChips(["Shipping", "Returns", "See the collection"]);
-        return botSay(`Done — order ${num} is in.\n\n${done.qty} × ${done.item.name}\nTotal ${money(sub + ship)}\n\nA confirmation is on its way to ${done.email}. It ships in 1–2 business days. (This is a demo — nothing was charged.)`);
+        return botSay(`Order ${num} is in.\n\n${done.items.map(l => `${l.qty} × ${l.p.name}`).join("\n")}\nTotal ${money(total)}\n\nIn a live store this is where the confirmation email goes to ${done.email} and the studio is notified. This is a demo — nothing was charged and no email was sent.`);
       }
-      if (/^(n|no|nope|cancel|stop)/.test(t)){
+      if (/^(n|no|nope|cancel|stop|no, cancel)/.test(t)){
         order = null; setChips(["See the collection", "Shipping", "Returns"]);
         return botSay("No problem, I've cancelled that. Anything else I can check?");
       }
@@ -166,6 +186,7 @@ async function handle(raw){
     if (p){
       if (p.stock === 0) return botSay(`The ${p.name} is sold out right now — it's usually back within two weeks. Anything else I can check?`);
       const q = t.match(/(\d+)\s*(x|of)?\s/); const qty = q ? Math.max(1, Math.min(p.stock, +q[1])) : 1;
+      setChips(["1", "2", "3"]);
       return startOrder(p, qty);
     }
     return botSay("Happy to take an order — which piece would you like?") && setChips(PRODUCTS.slice(0,4).map(x => "Order the " + x.name.toLowerCase()));
@@ -179,11 +200,18 @@ async function handle(raw){
     return botSay(`Everything except ${out.join(", ")} is in stock today. Which piece were you after?`);
   }
 
-  if (/\b(ship|shipping|delivery|deliver|postage|how long)\b/.test(t))
-    return botSay(`Flat $6 shipping anywhere in the US, and free over $${FREE_OVER}. Orders leave the studio in 1–2 business days and arrive in 3–5.`);
+  if (/\b(ship|shipping|delivery|deliver|postage|how long)\b/.test(t)){
+    const m = raw.match(/\bto\s+([A-Z][a-zA-Z]+(?:\s[A-Z][a-zA-Z]+)?)/);
+    const city = m ? m[1] : null;
+    setChips(["Returns", "What do you sell?", "Order the stoneware mug set"]);
+    return botSay(`${city ? "Yes, we ship to " + city + ". " : ""}Flat $6 shipping anywhere in the US, and free over $${FREE_OVER}. Orders leave the studio in 1–2 business days and arrive in 3–5.`);
+  }
 
   if (/\b(price|cost|how much|much is)\b/.test(t)){
-    if (p) return botSay(`${p.name} — ${money(p.price)}. ${p.stock === 0 ? "It's sold out at the moment." : p.stock < 8 ? `Only ${p.stock} left.` : "In stock."}`);
+    if (p){ setChips([`Order the ${p.name.toLowerCase()}`, "Shipping", "Returns"]);
+      return botSay(`${p.name} — ${money(p.price)}. ${p.stock === 0 ? "It's sold out at the moment." : p.stock < 8 ? `Only ${p.stock} left.` : "In stock."}`);
+    }
+    setChips(["Shipping", "Returns", "Order the stoneware mug set"]);
     return botSay("Here's the price list:\n" + PRODUCTS.map(x => `• ${x.name} — ${money(x.price)}`).join("\n"));
   }
 
