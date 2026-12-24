@@ -201,10 +201,14 @@ async function handle(raw){
   }
 
   if (/\b(ship|shipping|delivery|deliver|postage|how long)\b/.test(t)){
-    const m = raw.match(/\bto\s+([A-Z][a-zA-Z]+(?:\s[A-Z][a-zA-Z]+)?)/);
-    const city = m ? m[1] : null;
     setChips(["Returns", "What do you sell?", "Order the stoneware mug set"]);
-    return botSay(`${city ? "Yes, we ship to " + city + ". " : ""}Flat $6 shipping anywhere in the US, and free over $${FREE_OVER}. Orders leave the studio in 1–2 business days and arrive in 3–5.`);
+    const ABROAD = /\b(canada|canadian|mexico|mexican|uk|united kingdom|britain|british|england|scotland|wales|ireland|france|germany|spain|italy|netherlands|belgium|switzerland|austria|sweden|norway|denmark|finland|poland|portugal|greece|turkey|egypt|saudi|emirates|uae|dubai|qatar|kuwait|bahrain|oman|israel|jordan|lebanon|morocco|algeria|tunisia|nigeria|kenya|ghana|south africa|india|pakistan|bangladesh|sri lanka|china|japan|korea|singapore|malaysia|indonesia|philippines|vietnam|thailand|australia|new zealand|brazil|argentina|chile|colombia|peru|abroad|international|internationally|overseas|outside the us|outside of the us|outside the united states|europe|asia|africa|middle east)\b/;
+    if (ABROAD.test(t)) return botSay("We ship inside the United States only, so I can't send an order to another country. If you're outside the US, this store can't take your order.");
+    const US = /\b(alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|us|usa|united states|america)\b/;
+    const m = raw.match(/\bto\s+([A-Z][a-zA-Z]+(?:\s[A-Z][a-zA-Z]+)?)/);
+    const place = m ? m[1] : null;
+    const where = place && US.test(place.toLowerCase()) ? `We ship anywhere in the US, including ${place}. ` : "We ship anywhere in the US. ";
+    return botSay(`${where}Flat $6 shipping, free over $${FREE_OVER}. Orders leave the studio in 1–2 business days and arrive in 3–5.`);
   }
 
   if (/\b(price|cost|how much|much is)\b/.test(t)){
